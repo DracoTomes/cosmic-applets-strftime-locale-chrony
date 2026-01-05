@@ -1,7 +1,7 @@
 // Copyright 2023 System76 <info@system76.com>
 // SPDX-License-Identifier: GPL-3.0-only
 
-use chrono::{Datelike, Timelike};
+use chrono::{Datelike, Timelike, Locale as ChronoLocale};
 use cosmic::iced_futures::stream;
 use cosmic::widget::Id;
 use cosmic::{
@@ -25,6 +25,7 @@ use cosmic::{
 };
 use logind_zbus::manager::ManagerProxy;
 use std::sync::LazyLock;
+use std::str::FromStr;
 use timedate_zbus::TimeDateProxy;
 use tokio::{sync::watch, time};
 
@@ -57,7 +58,9 @@ fn get_system_locale() -> Locale {
                 .unwrap_or(&locale_str)
                 .replace('_', "-");
 
-            if let Ok(locale) = Locale::try_from_str(&cleaned_locale) {
+            
+
+            if let Ok(locale) = Locale::try_from_str(&cleaned_locale)  {
                 return locale;
             }
 
@@ -73,6 +76,23 @@ fn get_system_locale() -> Locale {
     Locale::try_from_str("en-US").expect("Failed to parse fallback locale 'en-US'")
 }
 
+fn get_chrono_system_locale() -> ChronoLocale {
+    for var in ["LC_TIME", "LC_ALL", "LANG"] {
+        if let Ok(locale_str) = std::env::var(var) {
+            let chrono_locale = locale_str
+                .split('.')
+                .next()
+                .unwrap_or(&locale_str);
+            
+            if let Ok(locale) = ChronoLocale::from_str(&chrono_locale) {
+                return locale
+            }
+        }
+    }
+    tracing::warn!("No valid locale found in environment, using fallback");
+    ChronoLocale::en_US
+}
+
 pub struct Window {
     core: cosmic::app::Core,
     popup: Option<window::Id>,
@@ -86,6 +106,7 @@ pub struct Window {
     config: TimeAppletConfig,
     show_seconds_tx: watch::Sender<bool>,
     locale: Locale,
+    chrono_locale: ChronoLocale
 }
 
 #[derive(Debug, Clone)]
@@ -173,7 +194,7 @@ impl Window {
             .then(|| {
                 let mut s = String::new();
                 self.now
-                    .format(&self.config.format_strftime)
+                    .format_localized(&self.config.format_strftime, self.chrono_locale)
                     .write_to(&mut s)
                     .map(|_| s)
                     .ok()
@@ -314,6 +335,7 @@ impl cosmic::Application for Window {
 
     fn init(core: app::Core, _flags: Self::Flags) -> (Self, app::Task<Self::Message>) {
         let locale = get_system_locale();
+        let chrono_locale = get_chrono_system_locale();
 
         // Chrono evaluates the local timezone once whereby it's stored in a thread local
         // variable but never updated
@@ -341,6 +363,7 @@ impl cosmic::Application for Window {
                 config: TimeAppletConfig::default(),
                 show_seconds_tx,
                 locale,
+                chrono_locale
             },
             Task::none(),
         )
